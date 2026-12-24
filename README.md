@@ -7,7 +7,7 @@
 ![预览](preview/frame_10.00s.png)
 
 - 成片：[`流光跨年2027.mp4`](流光跨年2027.mp4)（1920×1080 / 30fps / 24 秒，含配乐）
-- 全部代码只有一个文件：[`liuguang_newyear.py`](liuguang_newyear.py)（930 行）
+- 全部代码只有一个文件：[`liuguang_newyear.py`](liuguang_newyear.py)（950 行）
 
 ## 快速开始
 
