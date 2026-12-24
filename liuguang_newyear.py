@@ -28,7 +28,9 @@
    18.6-24.0s  祝福语收尾，流光不停，淡出
 
 所有画面元素都是时间的解析函数（无状态），因此可以多进程并行渲染，
-同一个 --seed 每次渲染结果完全一致。
+同一个 --seed 每次渲染出的画面帧逐字节一致；默认编码参数（不限码率）下
+输出的 mp4 也逐字节一致。加 --maxrate 后 x264 的 VBV 与帧线程同时工作，
+码率分配依赖线程时序，画面内容不变但文件不再保证逐字节一致。
 """
 
 from __future__ import annotations
@@ -738,16 +740,31 @@ def synth_audio(path, dur=T_TOTAL, sr=44100, seed=2027, shell_times=()):
 
 
 # ───────────────────────── 7. 编码器（自动回退） ─────────────────────────
+def _rate_to_bps(v):
+    """把 '14M' / '5000k' / '14000000' 这类码率写法换算成 bit/s。"""
+    s = str(v).strip().lower()
+    mul = 1
+    for suf, m in (("k", 1000), ("m", 1000000), ("g", 1000000000)):
+        if s.endswith(suf):
+            mul, s = m, s[:-1]
+            break
+    return int(float(s) * mul)
+
+
 class FFmpegWriter:
     kind = "ffmpeg (H.264 + AAC)"
 
-    def __init__(self, path, W, H, fps, audio, ffmpeg):
+    def __init__(self, path, W, H, fps, audio, ffmpeg, maxrate=None):
         cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, H), "-r", str(fps), "-i", "-"]
         if audio:
             cmd += ["-i", audio]
-        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "22", "-maxrate", "14M", "-bufsize", "28M",
-                "-pix_fmt", "yuv420p"]
+        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "22"]
+        if maxrate:
+            # VBV + 帧线程：码率分配依赖线程时序，输出无法逐字节复现，故改为可选
+            bps = _rate_to_bps(maxrate)
+            cmd += ["-maxrate", str(bps), "-bufsize", str(2 * bps)]
+        cmd += ["-pix_fmt", "yuv420p"]
         if audio:
             cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest"]
         cmd += ["-movflags", "+faststart", path]
@@ -816,9 +833,9 @@ def find_ffmpeg(explicit=None, auto=True):
     return None
 
 
-def make_writer(path, W, H, fps, audio, ffmpeg, auto=True):
+def make_writer(path, W, H, fps, audio, ffmpeg, auto=True, maxrate=None):
     if ffmpeg:
-        return FFmpegWriter(path, W, H, fps, audio, ffmpeg)
+        return FFmpegWriter(path, W, H, fps, audio, ffmpeg, maxrate=maxrate)
     try:
         import cv2  # noqa: F401
         return Cv2Writer(path, W, H, fps, audio)
@@ -858,6 +875,9 @@ def parse_args(argv=None):
     ap.add_argument("--brand", default="", help="结尾小字署名，可留空")
     ap.add_argument("--ffmpeg", default=None, help="指定 ffmpeg 可执行文件路径")
     ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--maxrate", default=None,
+                    help="给 H.264 加码率上限（如 14M）。开启后 x264 的 VBV + 帧线程不可逐字节复现；"
+                         "默认不限码率，以保证同种子输出完全一致")
     ap.add_argument("--still", default=None, help="只导出这些时间点（秒，逗号分隔）的 PNG")
     ap.add_argument("--still-dir", default="preview")
     ap.add_argument("--frames", default=None, help="只渲染帧区间，如 0:240")
@@ -898,7 +918,7 @@ def main(argv=None):
         synth_audio(audio, shell_times=SHELL_TIMES)
         print("[audio]", audio)
     ffmpeg = find_ffmpeg(a.ffmpeg, auto=auto)
-    wr = make_writer(out, W, H, cfg.FPS, audio, ffmpeg, auto=auto)
+    wr = make_writer(out, W, H, cfg.FPS, audio, ffmpeg, auto=auto, maxrate=a.maxrate)
     out = getattr(wr, "path", out)
     print("[video] %s  %dx%d@%dfps  %d 帧  编码器：%s" % (out, W, H, cfg.FPS, f1 - f0, wr.kind))
 
